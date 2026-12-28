@@ -1,26 +1,20 @@
 package app.novamouse.presentation.home
 
-import android.view.InputDevice
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.ui.platform.LocalContext
+import app.novamouse.backend.ShizukuController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.novamouse.components.NovaCard
 import app.novamouse.components.NovaScreen
+import app.novamouse.input.rememberInputDevices
 import app.novamouse.presentation.MainViewModel
 
 @Composable
-fun HomeScreen(viewModel: MainViewModel, onEdit: () -> Unit) {
+fun HomeScreen(viewModel: MainViewModel, onTester: () -> Unit, onEdit: () -> Unit) {
     val s by viewModel.settings.collectAsStateWithLifecycle()
-    var keyboard by remember { mutableStateOf(false) }
-    var mouse by remember { mutableStateOf(false) }
-    // Diperiksa setiap kali aplikasi kembali ke depan.
-    LifecycleResumeEffect(Unit) {
-        val devices = InputDevice.getDeviceIds().toList().mapNotNull { InputDevice.getDevice(it) }
-        keyboard = devices.any { !it.isVirtual && it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC }
-        mouse = devices.any { !it.isVirtual && it.supportsSource(InputDevice.SOURCE_MOUSE) }
-        onPauseOrDispose { }
-    }
+    val devices = rememberInputDevices()
+    val context = LocalContext.current
     NovaScreen("NOVA MOUSE") {
         NovaCard(onClick = onEdit) {
             Text("Profil aktif", color = MaterialTheme.colorScheme.secondary)
@@ -29,12 +23,19 @@ fun HomeScreen(viewModel: MainViewModel, onEdit: () -> Unit) {
         }
         NovaCard {
             Text("Perangkat input", style = MaterialTheme.typography.titleMedium)
-            Text("Keyboard: ${if (keyboard) "terdeteksi" else "tidak terdeteksi"}")
-            Text("Mouse: ${if (mouse) "terdeteksi" else "tidak terdeteksi"}")
+            Text("Keyboard: ${if (devices.keyboard) "terdeteksi" else "tidak terdeteksi"}")
+            Text("Mouse: ${if (devices.mouse) "terdeteksi" else "tidak terdeteksi"}")
+            OutlinedButton(onTester) { Text("Keyboard Tester") }
         }
         NovaCard {
-            Text("Injeksi ke game: belum tersedia", style = MaterialTheme.typography.titleMedium)
-            Text("Mapping saat ini hanya bisa diuji di Mapping Editor.")
+            Text("Mapping di game (Shizuku)", style = MaterialTheme.typography.titleMedium)
+            Text("Eksperimental, keyboard saja (mouse di dalam game belum). F12 untuk aktif/jeda.")
+            Text(ShizukuController.status, color = MaterialTheme.colorScheme.secondary)
+            val profile = s.active
+            Button({ profile?.let { ShizukuController.start(context, it) } }, enabled = profile != null) {
+                Text("Muat profil aktif")
+            }
+            TextButton({ ShizukuController.stop(context) }) { Text("Hentikan") }
         }
     }
 }

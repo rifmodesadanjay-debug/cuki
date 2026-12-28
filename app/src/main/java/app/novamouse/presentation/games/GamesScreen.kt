@@ -9,14 +9,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.novamouse.components.NovaCard
 import app.novamouse.components.NovaScreen
 import app.novamouse.components.SwitchRow
-import app.novamouse.presentation.MainViewModel
+import app.novamouse.presentation.MappingViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private data class Game(val name: String, val pkg: String, val isGame: Boolean)
 
 @Composable
-fun GamesScreen(viewModel: MainViewModel, onEdit: () -> Unit) {
+fun GamesScreen(viewModel: MappingViewModel, onEdit: () -> Unit) {
     val context = LocalContext.current
     val s by viewModel.settings.collectAsStateWithLifecycle()
     var showAll by remember { mutableStateOf(false) }
@@ -40,13 +40,12 @@ fun GamesScreen(viewModel: MainViewModel, onEdit: () -> Unit) {
             NovaCard {
                 Text(app.name, style = MaterialTheme.typography.titleMedium)
                 TextButton({
-                    if (profile == null) viewModel.addProfile(app.name, app.pkg)
-                    else viewModel.update { it.copy(activeId = profile.id) }
+                    if (profile == null) viewModel.create(app.name, app.pkg) else viewModel.select(profile.id)
                     onEdit()
                 }) { Text(if (profile == null) "Buat profil" else "Edit profil") }
                 TextButton({
                     context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { context.startActivity(it) }
-                }) { Text("Buka game (tanpa mapping)") }
+                }) { Text("Buka game") }
             }
         }
     }

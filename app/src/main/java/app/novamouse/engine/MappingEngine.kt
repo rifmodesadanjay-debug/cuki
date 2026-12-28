@@ -2,36 +2,46 @@ package app.novamouse.engine
 
 import kotlin.math.hypot
 
-/** Kode input: "K:<keyCode>" untuk keyboard, "M:<bit tombol>" untuk mouse. */
-enum class ControlType { TAP, JOYSTICK, CAMERA }
-
 /**
- * x, y: pusat (0..1 terhadap lebar/tinggi layar). size: diameter terhadap tinggi layar.
- * JOYSTICK memakai keys berurutan atas, kiri, bawah, kanan; sensX = jarak dorong (0..1).
+ * Satu mesin mapping untuk keyboard dan mouse. Tombol (K:, M:, S:) dan gerak mouse
+ * masuk lewat jalur yang sama, lalu keluar sebagai [TouchCommand] yang disuntikkan backend.
  */
-data class Control(
-    val id: Int,
-    val type: ControlType,
-    val x: Float = .5f,
-    val y: Float = .5f,
-    val size: Float = .14f,
-    val keys: List<String> = emptyList(),
-    val sensX: Float = 1f,
-    val sensY: Float = 1f,
-    val accel: Float = 0f,
-)
-
-enum class TouchAction { DOWN, MOVE, UP }
-data class TouchCommand(val action: TouchAction, val pointer: Int, val x: Float, val y: Float)
-
-/** Tujuan sentuhan. Implementasi injeksi ke sistem belum ada. */
-fun interface InputBackend { fun send(commands: List<TouchCommand>) }
-
-class MappingEngine(private val controls: List<Control>, private val aspect: Float) {
+class MappingEngine(
+    config: MappingConfiguration,
+    private val aspect: Float,
+    private val mouse: MouseSettings = MouseSettings(),
+) {
+    private val controls = config.controls
     private val held = mutableSetOf<String>()
     private val active = mutableMapOf<Int, Pair<Float, Float>>()
 
-    fun uses(code: String) = controls.any { code in it.keys }
+    private val goals = mutableMapOf<Int, Pair<Float, Float>>()
+
+    private val camera = controls.firstOrNull { it.type == ControlType.CAMERA }
+    private val cameraInput = camera?.let { CameraProcessor(it, mouse, aspect) }
+    private var cameraIdleMs = 0f
+
+    /** Menggerakkan stick yang memakai response, serta kamera yang memakai smoothing. */
+    fun tick(ms: Float): List<TouchCommand> {
+        val out = mutableListOf<TouchCommand>()
+        goals.keys.toList().forEach { id ->
+            val c = controls.first { it.id == id }
+            val (x, y) = active[id] ?: return@forEach
+            val goal = goals.getValue(id)
+            val dx = (goal.first - x) * aspect
+            val dy = goal.second - y
+            val distance = hypot(dx, dy)
+            val step = c.size / 2 * ms / c.responseMs
+            if (distance <= step) {
+                move(id, goal.first, goal.second, out)
+                goals.remove(id)
+            } else {
+                move(id, x + dx / distance * step / aspect, y + dy / distance * step, out)
+            }
+        }
+        tickCamera(ms, out)
+        return out
+    }
 
     fun onButton(code: String, down: Boolean): List<TouchCommand> {
         if (down) { if (!held.add(code)) return emptyList() } else if (!held.remove(code)) return emptyList()
@@ -47,24 +57,19 @@ class MappingEngine(private val controls: List<Control>, private val aspect: Flo
         return out
     }
 
-    /** dx, dy: gerak relatif mouse dalam count. */
+    /**
+     * Gerak relatif mouse (count). Hanya mengantrekan gerak ke [CameraProcessor];
+     * sentuhan keluar di sini bila smoothing nol, selain itu di [tick].
+     */
     fun onMouseMove(dx: Float, dy: Float): List<TouchCommand> {
-        val c = controls.firstOrNull { it.type == ControlType.CAMERA } ?: return emptyList()
+        val c = camera ?: return emptyList()
+        val input = cameraInput ?: return emptyList()
         if (dx == 0f && dy == 0f) return emptyList()
+        cameraIdleMs = 0f
+        input.add(dx, dy)
         val out = mutableListOf<TouchCommand>()
-        val gain = (1f + c.accel * hypot(dx, dy) / 50f) / 1000f
-        val moveX = dx * c.sensX * gain / aspect
-        val moveY = dy * c.sensY * gain
-        press(c.id, c.x, c.y, out)
-        var (x, y) = active.getValue(c.id)
-        // Di luar area kamera: angkat jari lalu mulai lagi dari pusat.
-        if (hypot((x + moveX - c.x) * aspect, y + moveY - c.y) > c.size / 2) {
-            release(c.id, out)
-            press(c.id, c.x, c.y, out)
-            x = c.x
-            y = c.y
-        }
-        move(c.id, (x + moveX).coerceIn(0f, 1f), (y + moveY).coerceIn(0f, 1f), out)
+        val (mx, my) = input.take(0f)
+        if (mx != 0f || my != 0f) moveCamera(c, mx, my, out)
         return out
     }
 
@@ -72,17 +77,38 @@ class MappingEngine(private val controls: List<Control>, private val aspect: Flo
         val out = mutableListOf<TouchCommand>()
         active.keys.toList().forEach { release(it, out) }
         held.clear()
+        cameraInput?.reset()
+        cameraIdleMs = 0f
         return out
     }
 
-    private fun joystick(c: Control, out: MutableList<TouchCommand>) {
-        fun on(i: Int) = c.keys.getOrNull(i)?.let { it in held } == true
-        val dx = (if (on(3)) 1f else 0f) - (if (on(1)) 1f else 0f)
-        val dy = (if (on(2)) 1f else 0f) - (if (on(0)) 1f else 0f)
-        if (dx == 0f && dy == 0f) return release(c.id, out)
-        val reach = c.size / 2 * c.sensX.coerceIn(.2f, 1f) / hypot(dx, dy)
+    private fun tickCamera(ms: Float, out: MutableList<TouchCommand>) {
+        val c = camera ?: return
+        val input = cameraInput ?: return
+        val (mx, my) = input.take(ms)
+        if (mx != 0f || my != 0f) moveCamera(c, mx, my, out)
+        cameraIdleMs = minOf(cameraIdleMs + ms, CAMERA_IDLE_MS)
+        // Lepas jari kamera setelah mouse diam, agar tidak ada sentuhan yang tertinggal.
+        if (c.id in active && cameraIdleMs >= CAMERA_IDLE_MS && input.settled()) release(c.id, out)
+    }
+
+    private fun moveCamera(c: Control, mx: Float, my: Float, out: MutableList<TouchCommand>) {
         press(c.id, c.x, c.y, out)
-        move(c.id, c.x + dx * reach / aspect, c.y + dy * reach, out)
+        var (x, y) = active.getValue(c.id)
+        // Di luar area kamera: angkat jari lalu mulai lagi dari pusat.
+        if (hypot((x + mx - c.x) * aspect, y + my - c.y) > c.size / 2) {
+            release(c.id, out)
+            press(c.id, c.x, c.y, out)
+            x = c.x
+            y = c.y
+        }
+        move(c.id, (x + mx).coerceIn(0f, 1f), (y + my).coerceIn(0f, 1f), out)
+    }
+
+    private fun joystick(c: Control, out: MutableList<TouchCommand>) {
+        val (x, y) = JoystickMappingController.target(c, held, aspect) ?: return release(c.id, out)
+        press(c.id, c.x, c.y, out)
+        if (c.responseMs > 0) goals[c.id] = x to y else move(c.id, x, y, out)
     }
 
     private fun press(id: Int, x: Float, y: Float, out: MutableList<TouchCommand>) {
@@ -97,7 +123,12 @@ class MappingEngine(private val controls: List<Control>, private val aspect: Flo
     }
 
     private fun release(id: Int, out: MutableList<TouchCommand>) {
+        goals.remove(id)
         val (x, y) = active.remove(id) ?: return
         out += TouchCommand(TouchAction.UP, id, x, y)
+    }
+
+    private companion object {
+        const val CAMERA_IDLE_MS = 100f
     }
 }

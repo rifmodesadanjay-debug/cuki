@@ -1,6 +1,7 @@
 package app.novamouse.domain
 
 import app.novamouse.engine.Control
+import app.novamouse.engine.MouseSettings
 import kotlinx.coroutines.flow.Flow
 
 enum class Accent(val label: String, val argb: Long) {
@@ -14,6 +15,7 @@ data class AppSettings(
     val accent: Accent = Accent.VIOLET,
     val pureBlack: Boolean = false,
     val haptic: Boolean = true,
+    val mouse: MouseSettings = MouseSettings(),
     val profiles: List<Profile> = emptyList(),
     val activeId: Long = 0,
     val loaded: Boolean = false,
